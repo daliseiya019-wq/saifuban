@@ -1,0 +1,313 @@
+// 画面のつなぎ込み。計算は calc.js、状態は session.js、保存は storage.js に任せる。
+// 画面に文字を入れるときは必ず textContent を使う（innerHTML は使わない）。
+// 文言は「相棒」が話しかける友だち口調にそろえる。打っている最中に読むので、短く言い切る。
+
+import { budgetForHitChance, budgetTable, missProbability, validateSetup } from "./calc.js";
+import {
+  addTap,
+  clearHit,
+  createSession,
+  hitShareWithinLimit,
+  hitWithinLimit,
+  investedYen,
+  isStale,
+  limitStatus,
+  markHit,
+  toHistoryEntry,
+  undoTap,
+} from "./session.js";
+import { clearAll, finishSession, isStorageAvailable, loadSession, saveSession } from "./storage.js";
+
+const $ = (id) => document.getElementById(id);
+
+const yenFormat = new Intl.NumberFormat("ja-JP");
+const formatYen = (yen) => `${yenFormat.format(yen)}円`;
+const dateTimeFormat = new Intl.DateTimeFormat("ja-JP", { month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" });
+
+/** 確率を % で。極端な値は「未満」「超」で丸めて、0% や 100% と誤解されないようにする */
+function formatPercent(p) {
+  if (p < 0.001) return "0.1%未満";
+  if (p > 0.999) return "99.9%超";
+  return `${(p * 100).toFixed(1)}%`;
+}
+
+const SETUP_FIELDS = ["limit", "denominator", "rate"];
+
+/** 今の記録。null なら始める前 */
+let session = null;
+let storageOk = true;
+
+// ---- 保存 -------------------------------------------------------------------
+
+function persist() {
+  if (!storageOk || session === null) return;
+  if (!saveSession(session)) showStorageWarning();
+}
+
+function showStorageWarning() {
+  storageOk = false;
+  $("storage-warning").hidden = false;
+}
+
+// ---- 始める前：上限を決める --------------------------------------------------
+
+function readSetupInputs() {
+  return Object.fromEntries(SETUP_FIELDS.map((f) => [f, $(f).value]));
+}
+
+function showFieldError(field, message) {
+  const box = $(`${field}-error`);
+  box.textContent = message ?? "";
+  box.hidden = !message;
+  $(field).setAttribute("aria-invalid", message ? "true" : "false");
+}
+
+/** 「約5回に1回は…消えるってこと」。失う側の言い方にそろえる */
+function missPhrase(p, limitYen) {
+  const lost = `${formatYen(limitYen)}が丸ごと消えるってこと`;
+  if (p >= 0.95) return `ほとんどの場合、${lost}。`;
+  if (p >= 0.5) return `約${Math.round(p * 10)}割の確率で、${lost}。`;
+  if (p < 0.01) return `100回に1回もないけど、それでも${formatYen(limitYen)}が丸ごと消えることはあるよ。`;
+  return `約${Math.round(1 / p)}回に1回は、${lost}。`;
+}
+
+/** 上限・確率・回転数がそろっていれば、その場で「当たらない確率」を出す */
+function renderPreview() {
+  const { values, errors } = validateSetup(readSetupInputs());
+  const ready = Object.keys(errors).length === 0 && values.denominator !== null;
+  $("preview").hidden = !ready;
+  if (!ready) return;
+
+  const { limit, denominator, rate } = values;
+  const condition = { ratePer1000Yen: rate, denominator };
+  const miss = missProbability({ budgetYen: limit, ...condition });
+  $("preview-lead").textContent = `${formatYen(limit)}で一度も当たらない確率は`;
+  $("preview-percent").textContent = formatPercent(miss.probability);
+  $("preview-phrase").textContent = missPhrase(miss.probability, limit);
+
+  const median = budgetForHitChance({ target: 0.5, ...condition });
+  const p90 = budgetForHitChance({ target: 0.9, ...condition });
+  $("preview-median").textContent = `半分の人は約${formatYen(median)}までに当たる。9割の人なら約${formatYen(p90)}。`;
+
+  $("table-condition").textContent = `1/${denominator}・1000円で${rate}回転のとき`;
+  const rows = budgetTable({ budgetYen: limit, ...condition }).map((row) => {
+    const tr = document.createElement("tr");
+    if (row.isInput) tr.className = "is-input";
+    for (const text of [formatYen(row.budgetYen), formatPercent(row.missProbability), formatPercent(1 - row.missProbability)]) {
+      const td = document.createElement("td");
+      td.textContent = text;
+      tr.append(td);
+    }
+    return tr;
+  });
+  $("budget-rows").replaceChildren(...rows);
+}
+
+/** 入力欄の値と同じ金額・確率のボタンを押された状態にする */
+function syncChips() {
+  for (const chip of document.querySelectorAll(".chip")) {
+    const value = $(chip.dataset.target).value.trim();
+    chip.setAttribute("aria-pressed", String(chip.dataset.value === value));
+  }
+}
+
+function onChipClick(event) {
+  const chip = event.target.closest(".chip");
+  if (!chip) return;
+  $(chip.dataset.target).value = chip.dataset.value;
+  showFieldError(chip.dataset.target, null);
+  syncChips();
+  renderPreview();
+}
+
+function onSetupInput(event) {
+  // 打ち直している最中はエラーを消して、結果だけ追いかける（エラーは「始める」を押したときに出す）
+  if (SETUP_FIELDS.includes(event.target.id)) showFieldError(event.target.id, null);
+  syncChips();
+  renderPreview();
+}
+
+function onSetupSubmit(event) {
+  event.preventDefault();
+  const { values, errors } = validateSetup(readSetupInputs());
+  for (const field of SETUP_FIELDS) showFieldError(field, errors[field]);
+  const first = SETUP_FIELDS.find((f) => errors[f]);
+  if (first) {
+    $(first).focus();
+    return;
+  }
+  session = createSession({
+    limitYen: values.limit,
+    denominator: values.denominator,
+    ratePer1000Yen: values.rate,
+    now: Date.now(),
+  });
+  $("finish-note").hidden = true;
+  persist();
+  render();
+  $("play-screen").focus({ preventScroll: true });
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+// ---- 打っている間：相棒のセリフ ---------------------------------------------
+
+/** 今の状態から相棒の表情（色）を決める */
+function moodOf(current, status) {
+  if (status.level === "over") return "stop";
+  if (current.hit !== null) return "happy";
+  if (status.level === "warn") return "warn";
+  return "calm";
+}
+
+/** 当たりを記録したときのセリフ */
+function hitLines(current, strong) {
+  // 1回目のタップ前に当たったときに「0円で当たり」と出さない
+  const when = current.hit.investedYen === 0 ? "最初の1,000円で" : `${formatYen(current.hit.investedYen)}で`;
+  return hitWithinLimit(current)
+    ? [{ text: `${when}当たり！`, strong }, { text: "ここまでで当たれば基本勝てるよ。" }]
+    : [{ text: `${when}当たり。` }, { text: "上限を超えてからの当たりだね。" }];
+}
+
+/** 上限に届いて当たっていないときの「やめとけ」 */
+function stopLines(current) {
+  const invested = formatYen(investedYen(current));
+  const lines = [{ text: `${invested}使って、当たらず。` }];
+  const share = hitShareWithinLimit(current);
+  const outOf10 = share === null ? 0 : Math.round(share * 10);
+  if (outOf10 >= 10) lines.push({ text: "ほとんどの人は、ここまでに当たってる。" });
+  else if (outOf10 >= 1) lines.push({ text: `10人中${outOf10}人は、ここまでに当たってる。` });
+  lines.push({ text: "今日は向いてない日。やめとこう。", strong: true });
+  lines.push({ text: `ここで帰れば、負けは${invested}で止まるよ。` });
+  return lines;
+}
+
+/** 相棒のセリフ一覧。{ text, strong } の配列で、1 つが吹き出し 1 つになる */
+function talkLines(current, status, now) {
+  const lines = [];
+  if (isStale(current, now)) {
+    lines.push({
+      text: `${dateTimeFormat.format(current.startedAt)}に始めた記録が残ってるよ。今日の分なら、いったん「今日はおしまい」で締めてから始めよう。`,
+    });
+  }
+  const invested = formatYen(investedYen(current));
+  const remaining = formatYen(status.remainingYen);
+
+  if (status.level === "over") {
+    if (current.hit === null) return [...lines, ...stopLines(current)];
+    return [
+      ...lines,
+      ...hitLines(current, false),
+      { text: `上限の${formatYen(current.limitYen)}に達したよ。` },
+      { text: "現金はここまで。", strong: true },
+    ];
+  }
+  if (current.hit !== null) {
+    return [...lines, ...hitLines(current, true), { text: `上限まであと${remaining}だよ。` }];
+  }
+  if (status.level === "warn") {
+    return [
+      ...lines,
+      { text: `${invested}使ったね。あと${remaining}で今日の上限だよ。` },
+      { text: "ここまでに当たらなかったら、今日はおしまいにしよう。", strong: true },
+    ];
+  }
+  if (current.taps.length === 0) {
+    return [...lines, { text: `準備OK。今日の上限は${formatYen(current.limitYen)}。` }, { text: "1000円使ったら、下のボタンを押してね。" }];
+  }
+  return [...lines, { text: `${invested}使ったね。上限まであと${remaining}だよ。` }];
+}
+
+function renderTalk(lines) {
+  const bubbles = lines.map(({ text, strong }) => {
+    const p = document.createElement("p");
+    p.className = strong ? "bubble strong" : "bubble";
+    p.textContent = text;
+    return p;
+  });
+  $("talk").replaceChildren(...bubbles);
+}
+
+// ---- 画面の切り替えと描画 ---------------------------------------------------
+
+function setMood(mood) {
+  $("buddy").dataset.mood = mood;
+  $("talk").dataset.mood = mood;
+  document.querySelector(".meter-block").dataset.mood = mood;
+}
+
+function render() {
+  const playing = session !== null;
+  $("setup-screen").hidden = playing;
+  $("play-screen").hidden = !playing;
+  if (!playing) {
+    setMood("calm");
+    return;
+  }
+
+  const status = limitStatus(session);
+  setMood(moodOf(session, status));
+  renderTalk(talkLines(session, status, Date.now()));
+
+  $("stop-image").hidden = status.level !== "over";
+  $("meter-bar").style.width = `${Math.min(status.ratio, 1) * 100}%`;
+  $("invested").textContent = formatYen(investedYen(session));
+  $("limit-yen").textContent = formatYen(session.limitYen);
+
+  const hasHit = session.hit !== null;
+  $("hit").hidden = hasHit;
+  $("clear-hit").hidden = !hasHit;
+  $("undo").disabled = session.taps.length === 0;
+}
+
+// ---- 打っている間の操作 -----------------------------------------------------
+
+/** 状態を変えて、保存して、描き直す */
+function update(change) {
+  session = change(session);
+  persist();
+  render();
+}
+
+function onFinish() {
+  const invested = investedYen(session);
+  if (!window.confirm(`今日の記録を締めるね（使った額 ${formatYen(invested)}）。いい？`)) return;
+  if (storageOk && !finishSession(toHistoryEntry(session, Date.now()))) showStorageWarning();
+  session = null;
+  const note = $("finish-note");
+  note.textContent = `おつかれさま。今日は${formatYen(invested)}で締めたよ。`;
+  note.hidden = false;
+  render();
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function onClearAll() {
+  if (!window.confirm("この端末に保存した記録（記録中のものと過去の分）をすべて消すよ。元に戻せないけど、いい？")) return;
+  if (storageOk && !clearAll()) showStorageWarning();
+  session = null;
+  $("finish-note").hidden = true;
+  render();
+}
+
+// ---- 起動 -------------------------------------------------------------------
+
+function init() {
+  if (!isStorageAvailable()) showStorageWarning();
+  session = storageOk ? loadSession() : null;
+
+  const form = $("setup-form");
+  form.addEventListener("submit", onSetupSubmit);
+  form.addEventListener("input", onSetupInput);
+  form.addEventListener("click", onChipClick);
+
+  $("tap").addEventListener("click", () => update((s) => addTap(s, Date.now())));
+  $("hit").addEventListener("click", () => update((s) => markHit(s, Date.now())));
+  $("clear-hit").addEventListener("click", () => update(clearHit));
+  $("undo").addEventListener("click", () => update(undoTap));
+  $("finish").addEventListener("click", onFinish);
+  $("clear-all").addEventListener("click", onClearAll);
+
+  syncChips();
+  render();
+}
+
+init();

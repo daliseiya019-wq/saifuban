@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- 外部のファイルは読み込まない。入力値はどこにも送らない -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="description" content="負けすぎないための相棒。今日の上限を決めて、1000円ごとに記録。やめどきを教えてくれる財布番です。">
+  <meta name="theme-color" content="#FBF3E8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#241A15" media="(prefers-color-scheme: dark)">
+  <title>財布番</title>
+  <link rel="preload" href="assets/fonts/NotoSerifJP-Black-subset.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="css/style.css">
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <header class="app-header">
+    <div id="buddy" class="buddy" data-mood="calm" aria-hidden="true">番</div>
+    <div>
+      <h1>財布番</h1>
+      <p class="tagline">負けすぎないための相棒</p>
+    </div>
+  </header>
+
+  <main class="app">
+    <p id="storage-warning" class="bubble bubble-notice" role="status" hidden>
+      この環境だと記録を保存できないみたい（プライベートブラウズなど）。ページを閉じると記録が消えるから気をつけてね。
+    </p>
+
+    <!-- 始める前：今日の上限を決める（任意で確率も） -->
+    <section id="setup-screen" aria-labelledby="setup-title">
+      <h2 id="setup-title" class="visually-hidden">今日の上限を決める</h2>
+
+      <p id="finish-note" class="bubble" role="status" hidden></p>
+
+      <form id="setup-form" novalidate>
+        <p class="bubble">今日はいくらまでにしとく？</p>
+
+        <div class="answer">
+          <label for="limit" class="field-label">今日の上限</label>
+          <div class="input-row">
+            <input id="limit" name="limit" type="text" inputmode="numeric" autocomplete="off" placeholder="30000" aria-describedby="limit-error">
+            <span class="unit">円</span>
+          </div>
+          <div class="chips" role="group" aria-label="よく使う金額">
+            <button type="button" class="chip" data-target="limit" data-value="10000">1万</button>
+            <button type="button" class="chip" data-target="limit" data-value="20000">2万</button>
+            <button type="button" class="chip" data-target="limit" data-value="30000">3万</button>
+            <button type="button" class="chip" data-target="limit" data-value="50000">5万</button>
+          </div>
+          <p id="limit-error" class="error" hidden></p>
+        </div>
+
+        <p class="bubble">打つ台の大当たり確率と回転数もわかれば、教えて。その上限で当たらない確率を計算するよ。<span class="aside">わからなければ空欄のままでOK</span></p>
+
+        <div class="answer">
+          <label for="denominator" class="field-label">大当たり確率</label>
+          <div class="input-row">
+            <span class="unit">1/</span>
+            <input id="denominator" name="denominator" type="text" inputmode="decimal" autocomplete="off" placeholder="319.7" aria-describedby="denominator-error">
+          </div>
+          <div class="chips" role="group" aria-label="よく使う確率">
+            <button type="button" class="chip" data-target="denominator" data-value="99">1/99</button>
+            <button type="button" class="chip" data-target="denominator" data-value="199">1/199</button>
+            <button type="button" class="chip" data-target="denominator" data-value="319">1/319</button>
+            <button type="button" class="chip" data-target="denominator" data-value="349">1/349</button>
+          </div>
+          <p id="denominator-error" class="error" hidden></p>
+
+          <label for="rate" class="field-label">1000円で回る数</label>
+          <div class="input-row">
+            <input id="rate" name="rate" type="text" inputmode="decimal" autocomplete="off" placeholder="18" aria-describedby="rate-error">
+            <span class="unit">回転</span>
+          </div>
+          <p id="rate-error" class="error" hidden></p>
+        </div>
+
+        <!-- 上限・確率・回転数がそろうと、その場で計算して出す -->
+        <div id="preview" class="preview" hidden aria-live="polite">
+          <div class="bubble bubble-reality">
+            <p id="preview-lead"></p>
+            <p class="reality-number"><strong id="preview-percent"></strong></p>
+            <p id="preview-phrase"></p>
+          </div>
+          <p id="preview-median" class="bubble"></p>
+          <details class="more">
+            <summary>金額ごとに見る</summary>
+            <table class="budget-table">
+              <caption id="table-condition"></caption>
+              <thead>
+                <tr><th scope="col">使う額</th><th scope="col">一度も当たらない</th><th scope="col">当たる</th></tr>
+              </thead>
+              <tbody id="budget-rows"></tbody>
+            </table>
+            <p class="aside">抽選は毎回独立していて、たくさん使っても当たりやすくはならないよ。回転数は入れた数のまま使い切った場合の計算。</p>
+          </details>
+        </div>
+
+        <button type="submit" class="primary">この上限で始める</button>
+      </form>
+    </section>
+
+    <!-- 打っている間 -->
+    <section id="play-screen" aria-labelledby="play-title" tabindex="-1" hidden>
+      <h2 id="play-title" class="visually-hidden">打っている間の記録</h2>
+
+      <div id="talk" class="talk" aria-live="polite"></div>
+
+      <figure id="stop-image" class="stop-image" hidden>
+        <img src="assets/images/results/no-money.jpg" width="800" height="640" alt="パチンコ台の前で頭を抱えて叫ぶ男性のイラスト。「金、足りねえだろ!? やめとけぇぇぇ!!!」の文字。">
+      </figure>
+
+      <div class="meter-block">
+        <div class="meter" aria-hidden="true"><div id="meter-bar" class="meter-bar"></div></div>
+        <p class="meter-text"><span id="invested"></span> ／ <span id="limit-yen"></span></p>
+      </div>
+
+      <div class="controls">
+        <button type="button" id="tap" class="tap">1000円使った</button>
+        <div class="sub-controls">
+          <button type="button" id="hit" class="sub hit">当たった！</button>
+          <button type="button" id="clear-hit" class="sub" hidden>当たりを取り消す</button>
+          <button type="button" id="undo" class="sub">1つ戻す</button>
+        </div>
+        <button type="button" id="finish" class="text-button">今日はおしまい（記録を締める）</button>
+      </div>
+    </section>
+  </main>
+
+  <footer class="app-footer">
+    <p>記録はこの端末のブラウザにだけ保存して、どこにも送らないよ。</p>
+    <button type="button" id="clear-all" class="text-button danger">保存した記録をすべて消す</button>
+    <p>確率は入力した値から計算した理論上の値で、結果を保証するものじゃないよ。</p>
+  </footer>
+</body>
+</html>

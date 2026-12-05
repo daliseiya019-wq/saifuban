@@ -5,6 +5,9 @@ node_modules/
 dist/
 build/
 
+# original full-size images (about 3MB each); web-sized copies live in assets/images/
+/images/
+
 # environment / secrets
 .env
 .env.*
@@ -19,3 +22,8 @@ npm-debug.log*
 Thumbs.db
 .vscode/
 .idea/
+
+# 公開しないもの：取得元の権利の都合で使わない機種データと生成スクリプト、引き継ぎメモ
+/data/
+/tools/
+/docs/handoff.md
