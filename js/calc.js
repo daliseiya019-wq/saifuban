@@ -7,6 +7,8 @@ export const INPUT_RANGE = {
   denominator: { min: 2, max: 9999 },
   rate: { min: 1, max: 500 },
   limit: { min: 1000, max: 10_000_000 },
+  balls: { min: 1, max: 1_000_000 },
+  payout: { min: 0, max: 100_000_000 },
 };
 
 /** 予算ごとの表に必ず出す金額 */
@@ -70,16 +72,25 @@ const FIELD_LABEL = {
   limit: { name: "上限", example: "30000" },
   denominator: { name: "大当たり確率", example: "319.7" },
   rate: { name: "回転数", example: "18" },
+  balls: { name: "出た玉", example: "1500" },
+  payout: { name: "交換した金額", example: "35000" },
 };
 
-/** 1 つの入力欄を検証する。エラー文は画面の口調（友だち口調）に合わせる */
-function validateField(field, rawText) {
+/** 小数を受け付けない項目（玉の数・円） */
+const INTEGER_FIELDS = new Set(["limit", "balls", "payout"]);
+
+/**
+ * 1 つの入力欄を検証する。エラー文は画面の口調（友だち口調）に合わせる。
+ * @returns {{ value: number } | { error: string }}
+ */
+export function validateField(field, rawText) {
   const { min, max } = INPUT_RANGE[field];
   const { name, example } = FIELD_LABEL[field];
   const text = String(rawText ?? "").trim();
   const value = parseNumber(text);
   if (text === "") return { error: `${name}を入れてね（例：${example}）` };
   if (Number.isNaN(value)) return { error: `${name}は数字で入れてね（例：${example}）` };
+  if (INTEGER_FIELDS.has(field) && !Number.isInteger(value)) return { error: `${name}は整数で入れてね（例：${example}）` };
   if (value < min || value > max) {
     return { error: `${name}は ${min.toLocaleString("ja-JP")}〜${max.toLocaleString("ja-JP")} の間で入れてね` };
   }

@@ -254,6 +254,14 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline: 3px 
 }
 .text-button.danger { color: var(--danger); margin: 0.25rem 0; padding-inline: 0; font-size: 0.85rem; }
 
+/* 当たりの後の出玉・締めの入力 */
+#play-screen .answer { margin-top: 0.75rem; }
+.outlook { margin-top: 0.75rem; padding-top: 0.5rem; border-top: 1px solid var(--line); }
+.outlook p { margin: 0.2rem 0; }
+.outlook .reality-number strong { font-size: 2.2rem; color: var(--happy); }
+#outlook-phrase { font-weight: 700; }
+#outlook-phrase.is-loss { color: var(--danger); }
+
 /* ---- フッター ---- */
 
 .app-footer { color: var(--muted); font-size: 0.8rem; padding-block: 1.5rem 2rem; }

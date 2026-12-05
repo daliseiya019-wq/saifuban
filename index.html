@@ -116,14 +116,62 @@
         <p class="meter-text"><span id="invested"></span> ／ <span id="limit-yen"></span></p>
       </div>
 
-      <div class="controls">
-        <button type="button" id="tap" class="tap">1000円使った</button>
-        <div class="sub-controls">
-          <button type="button" id="hit" class="sub hit">当たった！</button>
-          <button type="button" id="clear-hit" class="sub" hidden>当たりを取り消す</button>
-          <button type="button" id="undo" class="sub">1つ戻す</button>
+      <!-- 当たりが終わったあと：出玉を聞いて、続けるか決める -->
+      <form id="balls-form" class="answer" novalidate hidden>
+        <label for="balls" class="field-label">出た玉（持ち玉）</label>
+        <div class="input-row">
+          <input id="balls" name="balls" type="text" inputmode="numeric" autocomplete="off" placeholder="1500" aria-describedby="balls-error">
+          <span class="unit">発</span>
         </div>
-        <button type="button" id="finish" class="text-button">今日はおしまい（記録を締める）</button>
+        <p id="balls-error" class="error" hidden></p>
+        <p class="field-label">何円パチ？</p>
+        <div class="chips" role="group" aria-label="貸玉の単価">
+          <button type="button" class="chip lend-chip" data-lend="4">4円</button>
+          <button type="button" class="chip lend-chip" data-lend="2">2円</button>
+          <button type="button" class="chip lend-chip" data-lend="1">1円</button>
+          <button type="button" class="chip lend-chip" data-lend="0.5">0.5円</button>
+        </div>
+        <p id="lend-error" class="error" hidden></p>
+        <!-- 出玉と貸玉がそろうと、持ち玉で当たる確率をその場で出す -->
+        <div id="balls-outlook" class="outlook" aria-live="polite" hidden>
+          <p id="outlook-lead"></p>
+          <p class="reality-number"><strong id="outlook-percent"></strong></p>
+          <p id="outlook-phrase"></p>
+        </div>
+        <div class="sub-controls">
+          <button type="button" id="cash-out" class="sub">流して帰る</button>
+          <button type="submit" class="sub hit">持ち玉で続ける</button>
+        </div>
+      </form>
+
+      <!-- 締める：交換した金額（任意）を入れて収支を出す -->
+      <form id="finish-form" class="answer" novalidate hidden>
+        <label for="payout" class="field-label">交換した金額（わかれば）</label>
+        <div class="input-row">
+          <input id="payout" name="payout" type="text" inputmode="numeric" autocomplete="off" placeholder="0" aria-describedby="payout-error">
+          <span class="unit">円</span>
+        </div>
+        <p id="payout-error" class="error" hidden></p>
+        <div class="sub-controls">
+          <button type="button" id="finish-cancel" class="sub">戻る</button>
+          <button type="submit" class="sub hit">締める</button>
+        </div>
+      </form>
+
+      <div id="controls" class="controls">
+        <!-- 大きなボタンは段階ごとに 1 つだけ出す -->
+        <button type="button" id="tap" class="tap" data-phase="cash">1000円使った</button>
+        <button type="button" id="end-hit" class="tap" data-phase="hit">当たりが終わった</button>
+        <button type="button" id="balls-gone" class="tap" data-phase="balls">持ち玉がなくなった</button>
+        <button type="button" id="stop-now" class="tap" data-phase="ballsGone">今日はおしまい</button>
+        <div class="sub-controls">
+          <button type="button" id="hit" class="sub hit" data-phase="cash balls">当たった！</button>
+          <button type="button" id="undo" class="sub" data-phase="cash">1つ戻す</button>
+          <button type="button" id="undo-hit" class="sub" data-phase="hit">当たりを取り消す</button>
+          <button type="button" id="cash-out-balls" class="sub" data-phase="balls">流して帰る</button>
+          <button type="button" id="continue-cash" class="sub" data-phase="ballsGone">それでも現金で続ける</button>
+        </div>
+        <button type="button" id="finish" class="text-button" data-phase="cash hit">今日はおしまい（記録を締める）</button>
       </div>
     </section>
   </main>

@@ -7,13 +7,18 @@ import {
   missProbability,
   parseNumber,
   spinsFor,
+  validateField,
   validateSetup,
 } from "../js/calc.js";
 import {
   MAX_TAPS,
   addTap,
-  clearHit,
+  ballsGone,
+  ballsOutlook,
+  continueWithBalls,
+  continueWithCash,
   createSession,
+  endHit,
   hitShareWithinLimit,
   hitWithinLimit,
   investedYen,
@@ -22,7 +27,9 @@ import {
   markHit,
   reviveHistory,
   reviveSession,
+  setBalls,
   toHistoryEntry,
+  undoHit,
   undoTap,
 } from "../js/session.js";
 
@@ -133,6 +140,15 @@ test("入力チェック：空・文字・範囲外を項目ごとに返す", ()
   assertEqual(validateSetup({ limit: "500" }).errors.limit.includes("1,000〜10,000,000"), true, "上限の範囲外");
 });
 
+test("入力チェック：出玉と交換額は整数だけ、交換額は 0 円も受け付ける", () => {
+  assertEqual(validateField("balls", "1,500").value, 1500);
+  assertEqual(validateField("balls", "1500.5").error.includes("整数で"), true, "小数");
+  assertEqual(validateField("balls", "0").error.includes("1〜1,000,000"), true, "0発");
+  assertEqual(validateField("payout", "0").value, 0);
+  assertEqual(validateField("payout", "3.5万").value, 35000);
+  assertEqual(validateField("payout", "").error.includes("交換した金額を入れてね"), true, "空");
+});
+
 test("入力チェック：確率と回転数の片方だけなら、もう片方を案内する", () => {
   assertEqual(validateSetup({ limit: "30000", denominator: "319", rate: "" }).errors.rate.includes("回転数も"), true);
   assertEqual(validateSetup({ limit: "30000", denominator: "", rate: "18" }).errors.denominator.includes("大当たり確率も"), true);
@@ -187,15 +203,71 @@ test("確率が分からない記録では当たる人の割合を出さない",
   assertEqual(hitShareWithinLimit(createSession({ limitYen: 30000, now: T0 })), null);
 });
 
-test("当たりの記録：当たった時点の投資額を残し、2回目は無視する", () => {
+test("当たりの記録：当たった時点の投資額を残し、当たり中はタップも当たりも受け付けない", () => {
   let s = createSession({ limitYen: 30000, now: T0 });
   for (let i = 0; i < 12; i++) s = addTap(s, T0 + i);
   s = markHit(s, T0 + 100);
   assertEqual(s.hit.investedYen, 12000);
+  assertEqual(s.hitCount, 1);
+  assertEqual(s.phase, "hit");
   assertEqual(hitWithinLimit(s), true);
-  s = addTap(s, T0 + 101);
-  assertEqual(markHit(s, T0 + 200).hit.investedYen, 12000, "2回目");
-  assertEqual(clearHit(s).hit, null, "取り消し");
+  assertEqual(addTap(s, T0 + 101), s, "当たり中のタップ");
+  assertEqual(markHit(s, T0 + 102), s, "当たり中の当たり");
+  assertEqual(undoTap(s), s, "当たり中の取り消し");
+});
+
+test("当たった後の流れ：出玉を入れて持ち玉 → なくなる → 現金に戻る", () => {
+  let s = createSession({ limitYen: 30000, denominator: 319, ratePer1000Yen: 18, now: T0 });
+  s = markHit(addTap(s, T0 + 1), T0 + 2);
+  assertEqual(continueWithBalls(endHit(s)).phase, "afterHit", "出玉を入れる前は続けられない");
+  s = setBalls(endHit(s), 1500, 4);
+  assertEqual(s.phase, "afterHit");
+  s = continueWithBalls(s);
+  assertEqual(s.phase, "balls");
+  assertEqual(addTap(s, T0 + 3), s, "持ち玉中は現金のタップを受け付けない");
+  s = markHit(s, T0 + 4);
+  assertEqual(s.hitCount, 2, "持ち玉中の当たりは回数だけ増える");
+  assertEqual(s.hit.at, T0 + 2, "最初の当たりは残す");
+  s = continueWithBalls(setBalls(endHit(s), 3000, 4));
+  assertEqual(s.balls, 3000);
+  s = ballsGone(s);
+  assertEqual(s.phase, "ballsGone");
+  s = continueWithCash(s);
+  assertEqual(s.phase, "cash");
+  assertEqual(investedYen(addTap(s, T0 + 5)), 2000, "現金に戻ればタップできる");
+});
+
+test("段階に合わない操作は何も変えない", () => {
+  const cash = createSession({ limitYen: 30000, now: T0 });
+  for (const op of [endHit, undoHit, ballsGone, continueWithBalls, continueWithCash]) {
+    assertEqual(op(cash), cash, op.name);
+  }
+  assertEqual(setBalls(cash, 1500, 4), cash, "setBalls");
+});
+
+test("当たりの取り消し：最初の当たりなら当たりなし、2回目以降なら持ち玉に戻す", () => {
+  let s = markHit(addTap(createSession({ limitYen: 30000, now: T0 }), T0 + 1), T0 + 2);
+  const first = undoHit(s);
+  assertEqual(first.hit, null);
+  assertEqual(first.hitCount, 0);
+  assertEqual(first.phase, "cash");
+  s = markHit(continueWithBalls(setBalls(endHit(s), 1500, 4)), T0 + 3);
+  const second = undoHit(s);
+  assertEqual(second.hitCount, 1);
+  assertEqual(second.phase, "balls");
+  assertEqual(second.balls, 1500);
+});
+
+test("持ち玉で当たる確率：1/319・18回転・4円・1,500発 → 108回転、約29%", () => {
+  let s = createSession({ limitYen: 30000, denominator: 319, ratePer1000Yen: 18, now: T0 });
+  s = setBalls(endHit(markHit(s, T0 + 1)), 1500, 4);
+  const o = ballsOutlook(s);
+  assertEqual(o.spins, 108);
+  assertClose(o.hitProbability, 1 - Math.pow(318 / 319, 108), 1e-12);
+  assertClose(o.hitProbability, 0.288, 0.001);
+  assertEqual(ballsOutlook({ ...s, lendYen: 1 }).spins, 27, "1円パチなら 1/4");
+  assertEqual(ballsOutlook({ ...s, denominator: null, ratePer1000Yen: null }), null, "確率が分からない");
+  assertEqual(ballsOutlook(createSession({ limitYen: 30000, denominator: 319, ratePer1000Yen: 18, now: T0 })), null, "出玉なし");
 });
 
 test("上限を超えてからの当たりは『上限内』ではない", () => {
@@ -205,11 +277,13 @@ test("上限を超えてからの当たりは『上限内』ではない", () =>
   assertEqual(hitWithinLimit(s), false, "当たりなし");
 });
 
-test("当たりの後に取り消して当たり時の額を下回ったら、当たり時の額もそろえる", () => {
+test("当たりの後に現金へ戻って取り消し、当たり時の額を下回ったら、当たり時の額もそろえる", () => {
   let s = createSession({ limitYen: 30000, now: T0 });
   s = markHit(addTap(addTap(s, T0 + 1), T0 + 2), T0 + 3);
+  s = continueWithCash(ballsGone(continueWithBalls(setBalls(endHit(s), 500, 4))));
   s = undoTap(s);
   assertEqual(s.hit.investedYen, 1000);
+  assertEqual(reviveSession(JSON.parse(JSON.stringify(s))) !== null, true, "保存しても読み戻せる");
 });
 
 test("12 時間以上前の記録は前回の記録扱い", () => {
@@ -223,9 +297,12 @@ test("履歴の行は合計だけを持つ", () => {
   const e = toHistoryEntry(s, T0 + 100);
   assertEqual(
     JSON.stringify(e),
-    JSON.stringify({ startedAt: T0, endedAt: T0 + 100, limitYen: 30000, investedYen: 1000, hitInvestedYen: null }),
+    JSON.stringify({ startedAt: T0, endedAt: T0 + 100, limitYen: 30000, investedYen: 1000, hitInvestedYen: null, hitCount: 0, payoutYen: null }),
   );
-  assertEqual(toHistoryEntry(markHit(s, T0 + 50), T0 + 100).hitInvestedYen, 1000);
+  const hit = toHistoryEntry(markHit(s, T0 + 50), T0 + 100, 35000);
+  assertEqual(hit.hitInvestedYen, 1000);
+  assertEqual(hit.hitCount, 1);
+  assertEqual(hit.payoutYen, 35000);
 });
 
 test("保存データの復元：正しいデータは同じ内容で戻る", () => {
@@ -234,6 +311,8 @@ test("保存データの復元：正しいデータは同じ内容で戻る", ()
   assertEqual(JSON.stringify(revived), JSON.stringify(s));
   const withHit = markHit(s, T0 + 6);
   assertEqual(JSON.stringify(reviveSession(JSON.parse(JSON.stringify(withHit)))), JSON.stringify(withHit));
+  const withBalls = continueWithBalls(setBalls(endHit(withHit), 1500, 0.5));
+  assertEqual(JSON.stringify(reviveSession(JSON.parse(JSON.stringify(withBalls)))), JSON.stringify(withBalls));
 });
 
 test("保存データの復元：壊れたデータは捨てる", () => {
@@ -254,13 +333,36 @@ test("保存データの復元：壊れたデータは捨てる", () => {
     { ...good, hit: "yes" },
     { ...good, hit: { at: T0, investedYen: 1000 } }, // 使った額より多い
     { ...good, hit: { at: T0, investedYen: -1 } },
+    { ...good, phase: "fever" },
+    { ...good, phase: "hit" }, // 当たりがないのに当たり中
+    { ...good, hitCount: 1 }, // 当たりがないのに回数がある
+    { ...good, hitCount: 1.5 },
+    { ...good, balls: 0 },
+    { ...good, balls: 1500.5 },
+    { ...good, lendYen: 3 },
   ];
   bads.forEach((b, i) => assertEqual(reviveSession(b), null, `#${i}`));
 });
 
 test("保存データの復元：当たりの項目が無い古いデータは『当たりなし』で読む", () => {
-  const { hit, ...old } = createSession({ limitYen: 30000, now: T0 });
-  assertEqual(reviveSession(old).hit, null);
+  const { hit, hitCount, phase, balls, lendYen, ...old } = createSession({ limitYen: 30000, now: T0 });
+  const revived = reviveSession(old);
+  assertEqual(revived.hit, null);
+  assertEqual(revived.hitCount, 0);
+  assertEqual(revived.phase, "cash");
+});
+
+test("保存データの復元：段階の項目が無い当たり済みのデータは『当たり中』で読む", () => {
+  const s = markHit(addTap(createSession({ limitYen: 30000, now: T0 }), T0 + 1), T0 + 2);
+  const { hitCount, phase, balls, lendYen, ...old } = s;
+  const revived = reviveSession(old);
+  assertEqual(revived.hitCount, 1);
+  assertEqual(revived.phase, "hit");
+});
+
+test("保存データの復元：持ち玉中なのに出玉がないデータは捨てる", () => {
+  const s = markHit(addTap(createSession({ limitYen: 30000, now: T0 }), T0 + 1), T0 + 2);
+  assertEqual(reviveSession({ ...s, phase: "balls", balls: null }), null);
 });
 
 test("保存データの復元：余計な項目は落とす", () => {
@@ -270,10 +372,22 @@ test("保存データの復元：余計な項目は落とす", () => {
 
 test("履歴の復元：正しい行だけ残す", () => {
   const ok = { startedAt: T0, endedAt: T0 + 1, limitYen: 30000, investedYen: 5000 };
-  const rows = reviveHistory([ok, { ...ok, investedYen: -1000 }, null, { ...ok, extra: 1 }, { ...ok, hitInvestedYen: "x" }]);
-  assertEqual(rows.length, 2);
+  const rows = reviveHistory([
+    ok,
+    { ...ok, investedYen: -1000 },
+    null,
+    { ...ok, extra: 1 },
+    { ...ok, hitInvestedYen: "x" },
+    { ...ok, payoutYen: -1 },
+    { ...ok, hitInvestedYen: 3000, payoutYen: 40000 },
+  ]);
+  assertEqual(rows.length, 3);
   assertEqual("extra" in rows[1], false);
   assertEqual(rows[0].hitInvestedYen, null, "古い行は当たりなし");
+  assertEqual(rows[0].hitCount, 0);
+  assertEqual(rows[0].payoutYen, null);
+  assertEqual(rows[2].hitCount, 1, "回数が無い当たり済みの行は 1 回");
+  assertEqual(rows[2].payoutYen, 40000);
   assertEqual(reviveHistory("x").length, 0);
 });
 
